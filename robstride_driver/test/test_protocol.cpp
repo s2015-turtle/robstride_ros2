@@ -102,3 +102,90 @@ TEST(Protocol, DecodesFeedbackAndRejectsWrongHost)
   EXPECT_FALSE(rs::decode_feedback(id, data, 7, true, 0xfd, kRs02).has_value());
   EXPECT_FALSE(rs::decode_feedback(id, data, 8, false, 0xfd, kRs02).has_value());
 }
+
+TEST(Protocol, CspParameterConstantsAndFrames)
+{
+  EXPECT_EQ(rs::kMotorModeCsp, 5);
+  EXPECT_EQ(rs::kIndexLocRef, 0x7016);
+  EXPECT_EQ(rs::kIndexLimitSpd, 0x7017);
+  EXPECT_EQ(rs::kIndexLimitCur, 0x7018);
+  EXPECT_EQ(rs::kIndexMechPos, 0x7019);
+  EXPECT_EQ(rs::kIndexMechVel, 0x701B);
+  EXPECT_EQ(rs::kIndexVbus, 0x701C);
+  EXPECT_EQ(rs::kIndexLocKp, 0x701E);
+  EXPECT_EQ(rs::kIndexZeroSta, 0x7029);
+  EXPECT_EQ(rs::kIndexAddOffset, 0x702B);
+
+  const auto csp_mode = rs::make_write_u8(7, 0xfd, rs::kIndexRunMode, rs::kMotorModeCsp);
+  EXPECT_EQ(csp_mode.id, 0x1200fd07u);
+  EXPECT_EQ(csp_mode.data[0], 0x05);
+  EXPECT_EQ(csp_mode.data[1], 0x70);
+  EXPECT_EQ(csp_mode.data[4], 0x05);
+  EXPECT_EQ(csp_mode.data[2], 0u);
+  EXPECT_EQ(csp_mode.data[3], 0u);
+
+  const auto loc_ref = rs::make_write_float(7, 0xfd, rs::kIndexLocRef, 1.5f);
+  EXPECT_EQ(loc_ref.id, 0x1200fd07u);
+  EXPECT_EQ(loc_ref.data[0], 0x16);
+  EXPECT_EQ(loc_ref.data[1], 0x70);
+  EXPECT_EQ(loc_ref.data[2], 0u);
+  EXPECT_EQ(loc_ref.data[3], 0u);
+  EXPECT_EQ(loc_ref.data[4], 0x00);
+  EXPECT_EQ(loc_ref.data[5], 0x00);
+  EXPECT_EQ(loc_ref.data[6], 0xc0);
+  EXPECT_EQ(loc_ref.data[7], 0x3f);
+
+  const auto limit_spd = rs::make_write_float(7, 0xfd, rs::kIndexLimitSpd, 50.0f);
+  EXPECT_EQ(limit_spd.data[0], 0x17);
+  EXPECT_EQ(limit_spd.data[1], 0x70);
+  EXPECT_EQ(limit_spd.data[4], 0x00);
+  EXPECT_EQ(limit_spd.data[5], 0x00);
+  EXPECT_EQ(limit_spd.data[6], 0x48);
+  EXPECT_EQ(limit_spd.data[7], 0x42);
+
+  const auto zero_sta = rs::make_write_u8(7, 0xfd, rs::kIndexZeroSta, 1);
+  EXPECT_EQ(zero_sta.data[0], 0x29);
+  EXPECT_EQ(zero_sta.data[1], 0x70);
+  EXPECT_EQ(zero_sta.data[4], 0x01);
+}
+
+TEST(Protocol, SaveParametersFrameUsesType22AndSequencePayload)
+{
+  const auto save = rs::make_save_parameters(7, 0xfd);
+  EXPECT_EQ(save.id, 0x1600fd07u);
+  EXPECT_EQ(
+    save.data,
+    (std::array<uint8_t, 8>{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08}));
+}
+
+TEST(Protocol, FloatingPointReadbackUsesIeee754LittleEndianPayload)
+{
+  // Manual example: loc_kp readback 00 F0 41 00 -> bytes 4..7 00 00 F0 41 = 30.0f.
+  std::array<uint8_t, 8> data{0x1e, 0x70, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x41};
+  const auto response = rs::decode_parameter_response(0x110001fdu, data, 8, true, 0xfd);
+  ASSERT_TRUE(response.has_value());
+  EXPECT_EQ(response->index, rs::kIndexLocKp);
+  EXPECT_FLOAT_EQ(rs::parameter_response_float(*response), 30.0f);
+
+  const float negative = -12.345f;
+  EXPECT_FLOAT_EQ(
+    rs::parameter_bits_to_float(rs::float_to_parameter_bits(negative)), negative);
+  const auto frame = rs::make_write_float(3, 0xfd, rs::kIndexLocRef, negative);
+  const uint32_t bits = static_cast<uint32_t>(frame.data[4]) |
+    (static_cast<uint32_t>(frame.data[5]) << 8) |
+    (static_cast<uint32_t>(frame.data[6]) << 16) |
+    (static_cast<uint32_t>(frame.data[7]) << 24);
+  EXPECT_FLOAT_EQ(rs::parameter_bits_to_float(bits), negative);
+}
+
+TEST(Protocol, ParameterResponseRejectsWrongTypeHostAndShortPayload)
+{
+  std::array<uint8_t, 8> data{0x29, 0x70, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00};
+  const auto response = rs::decode_parameter_response(0x110001fdu, data, 8, true, 0xfd);
+  ASSERT_TRUE(response.has_value());
+  EXPECT_EQ(response->index, rs::kIndexZeroSta);
+  EXPECT_EQ(response->value & 0xffu, 1u);
+  // Type 18 write responses are Type 2 feedback, not Type 17 readback frames.
+  EXPECT_FALSE(rs::decode_parameter_response(0x120001fdu, data, 8, true, 0xfd));
+  EXPECT_FALSE(rs::decode_parameter_response(0x110001fdu, data, 7, true, 0xfd));
+}
