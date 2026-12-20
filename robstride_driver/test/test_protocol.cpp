@@ -160,7 +160,7 @@ TEST(Protocol, SaveParametersFrameUsesType22AndSequencePayload)
 
 TEST(Protocol, FloatingPointReadbackUsesIeee754LittleEndianPayload)
 {
-  // Manual example: loc_kp readback 00 F0 41 00 -> bytes 4..7 00 00 F0 41 = 30.0f.
+  // loc_kp readback, bytes 4..7 00 00 F0 41 = 30.0f.
   std::array<uint8_t, 8> data{0x1e, 0x70, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x41};
   const auto response = rs::decode_parameter_response(0x110001fdu, data, 8, true, 0xfd);
   ASSERT_TRUE(response.has_value());
@@ -187,5 +187,6 @@ TEST(Protocol, ParameterResponseRejectsWrongTypeHostAndShortPayload)
   EXPECT_EQ(response->value & 0xffu, 1u);
   // Type 18 write responses are Type 2 feedback, not Type 17 readback frames.
   EXPECT_FALSE(rs::decode_parameter_response(0x120001fdu, data, 8, true, 0xfd));
+  EXPECT_FALSE(rs::decode_parameter_response(0x110001feu, data, 8, true, 0xfd));
   EXPECT_FALSE(rs::decode_parameter_response(0x110001fdu, data, 7, true, 0xfd));
 }
