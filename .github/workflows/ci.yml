@@ -23,8 +23,6 @@ jobs:
             container: ubuntu:jammy
           - ros_distro: jazzy
             container: ubuntu:noble
-          - ros_distro: kilted
-            container: ubuntu:noble
           - ros_distro: lyrical
             container: ubuntu:resolute
           - ros_distro: rolling
