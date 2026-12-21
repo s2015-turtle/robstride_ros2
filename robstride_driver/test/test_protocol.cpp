@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cmath>
+#include <limits>
 
 #include "robstride_driver/protocol.hpp"
 
@@ -105,7 +106,6 @@ TEST(Protocol, DecodesFeedbackAndRejectsWrongHost)
 
 TEST(Protocol, CspParameterConstantsAndFrames)
 {
-  EXPECT_EQ(rs::kMotorModeCsp, 5);
   EXPECT_EQ(rs::kIndexLocRef, 0x7016);
   EXPECT_EQ(rs::kIndexLimitSpd, 0x7017);
   EXPECT_EQ(rs::kIndexLimitCur, 0x7018);
@@ -116,7 +116,7 @@ TEST(Protocol, CspParameterConstantsAndFrames)
   EXPECT_EQ(rs::kIndexZeroSta, 0x7029);
   EXPECT_EQ(rs::kIndexAddOffset, 0x702B);
 
-  const auto csp_mode = rs::make_write_u8(7, 0xfd, rs::kIndexRunMode, rs::kMotorModeCsp);
+  const auto csp_mode = rs::make_write_run_mode(7, 0xfd, rs::RunMode::Csp);
   EXPECT_EQ(csp_mode.id, 0x1200fd07u);
   EXPECT_EQ(csp_mode.data[0], 0x05);
   EXPECT_EQ(csp_mode.data[1], 0x70);
@@ -189,4 +189,55 @@ TEST(Protocol, ParameterResponseRejectsWrongTypeHostAndShortPayload)
   EXPECT_FALSE(rs::decode_parameter_response(0x120001fdu, data, 8, true, 0xfd));
   EXPECT_FALSE(rs::decode_parameter_response(0x110001feu, data, 8, true, 0xfd));
   EXPECT_FALSE(rs::decode_parameter_response(0x110001fdu, data, 7, true, 0xfd));
+}
+
+TEST(Protocol, RunModesAndParameterTargetsUseDistinctRegisters)
+{
+  struct Example
+  {
+    rs::RunMode mode;
+    uint8_t code;
+    uint8_t target_low;
+  };
+  const Example cases[] = {
+    {rs::RunMode::Mit, 0, 0}, {rs::RunMode::Pp, 1, 0x16},
+    {rs::RunMode::Velocity, 2, 0x0a}, {rs::RunMode::Current, 3, 0x06},
+    {rs::RunMode::Csp, 5, 0x16}};
+  for (const auto & example : cases) {
+    SCOPED_TRACE(static_cast<int>(example.code));
+    const auto mode = rs::make_write_run_mode(3, 0xaa, example.mode);
+    EXPECT_EQ(mode.id, 0x1200aa03u);
+    EXPECT_EQ(mode.data, (std::array<uint8_t, 8>{5, 0x70, 0, 0, example.code, 0, 0, 0}));
+    const auto target = rs::make_parameter_target(3, 0xaa, example.mode, -1.5f);
+    if (example.mode == rs::RunMode::Mit) {
+      EXPECT_FALSE(target);
+      continue;
+    }
+    ASSERT_TRUE(target);
+    EXPECT_EQ(target->id, 0x1200aa03u);
+    EXPECT_EQ(
+      target->data,
+      (std::array<uint8_t, 8>{example.target_low, 0x70, 0, 0, 0, 0, 0xc0, 0xbf}));
+  }
+}
+
+TEST(Protocol, ParameterTargetsRejectUnknownModeAndNonFiniteValues)
+{
+  EXPECT_FALSE(rs::make_parameter_target(1, 0xfd, static_cast<rs::RunMode>(4), 0.0f));
+  EXPECT_FALSE(rs::make_parameter_target(
+      1, 0xfd, rs::RunMode::Current, std::numeric_limits<float>::quiet_NaN()));
+  EXPECT_FALSE(rs::make_parameter_target(
+      1, 0xfd, rs::RunMode::Velocity, std::numeric_limits<float>::infinity()));
+}
+
+TEST(Protocol, PositionTargetsCanExceedMitRange)
+{
+  for (auto mode : {rs::RunMode::Pp, rs::RunMode::Csp}) {
+    const auto target = rs::make_parameter_target(1, 0xfd, mode, 20.0f);
+    ASSERT_TRUE(target);
+    EXPECT_EQ(target->data, (std::array<uint8_t, 8>{0x16, 0x70, 0, 0, 0, 0, 0xa0, 0x41}));
+  }
+  EXPECT_EQ(rs::kIndexAccRad, 0x7022);
+  EXPECT_EQ(rs::kIndexVelMax, 0x7024);
+  EXPECT_EQ(rs::kIndexAccSet, 0x7025);
 }

@@ -14,7 +14,7 @@ repository. A Japanese README is available as
 ## Features
 
 - One `ros2_control` SystemInterface for multiple actuators on one CAN bus
-- Position, velocity, and effort command interfaces for every joint
+- Per-joint MIT, PP, CSP, velocity and current modes
 - Different command modes for different motors at the same time
 - Model profiles for RS00, RS01, RS02, RS03, RS04, RS05, RS06, and EL05
 - Motor feedback for position, velocity, torque, temperature, and faults
@@ -179,7 +179,7 @@ description.
 | `startup_confirmation_timeout_ms` | `500` | Per-attempt parameter and enable confirmation timeout |
 | `startup_retries` | `3` | Number of startup parameter and enable attempts |
 
-While active, the hardware monitors each motor's operating state. If a motor
+While active, the hardware monitors each motor's operating state. If an MIT motor
 unexpectedly leaves Run mode, the component logs a warning and attempts to
 enable it again. Commands resume after Run mode is confirmed. If recovery does
 not complete within `run_mode_recovery_timeout_ms`, the hardware reports an
@@ -199,6 +199,56 @@ Minimal example using the default settings:
 </hardware>
 ```
 
+## Per-joint control modes (experimental beyond MIT)
+
+Select `control_mode` at configuration time. MIT remains the default. Use a direct
+joint declaration for other modes. Keep all three standard state interfaces.
+
+| control_mode | Required command interfaces | Required mode parameters |
+|---|---|---|
+| `mit` | position, velocity, effort | `kp`, `kd` |
+| `pp` | position | `limit_cur`, `vel_max`, `acc_set` |
+| `csp` | position | `limit_cur`, `limit_spd` |
+| `velocity` | velocity | `limit_cur`, `acc_rad` |
+| `current` | current | `limit_cur` |
+
+Speeds and accelerations use motor rad/s and rad/s². Positive `limit_cur` is in A.
+For current control use a forward command controller with `interface_name: current`.
+The driver applies direction and the current limit in software, without gearing
+or torque conversion. Effort feedback remains in Nm.
+
+PP and CSP read `mechPos` on activation and pair each transmitted target with
+a Type 17 read. Account for the extra request and response in CAN bus sizing.
+Specify both joint position limits for travel beyond the default Type 2 range.
+Releasing the position controller holds the latest measurement. Other parameter
+modes command zero when unclaimed. The numbers below illustrate the syntax only.
+
+```xml
+<joint name="lift">
+  <param name="model">EL05</param>
+  <param name="can_id">3</param>
+  <param name="can_timeout_ticks">4000</param>
+  <param name="control_mode">csp</param>
+  <param name="limit_cur">2</param>
+  <param name="limit_spd">3</param>
+  <param name="command_position_min">-25</param>
+  <param name="command_position_max">25</param>
+  <command_interface name="position"/>
+  <state_interface name="position"/>
+  <state_interface name="velocity"/>
+  <state_interface name="effort"/>
+</joint>
+```
+
+Keep `set_zero_on_activate` false if any joint uses a parameter mode. Before
+enabling, the driver requires Reset and readback of the initial target and
+readable limits. Check firmware support for writes in Reset. PP speed and
+acceleration and velocity acceleration are write-only on EL05. They are sent
+after Enable and cannot be verified by readback. A mixed system makes one
+enable attempt. Parameter modes require fresh feedback regardless of
+`fail_on_feedback_timeout`. Faults, loss of Run or missing feedback require
+reactivation. No automatic parameter save is sent.
+
 ## Joint parameters
 
 Each `<joint>` requires its own motor settings.
@@ -213,7 +263,7 @@ Each `<joint>` requires its own motor settings.
 | `effort_min/max` | required for custom | Motor-side effort command limits in Nm |
 | `effort_wire_min/max` | effort limits | Motor-side CAN encoding range in Nm |
 | `kp_max` / `kd_max` | required for custom | Gain encoding limits |
-| `kp` / `kd` | required | Gains used for position and velocity command interfaces |
+| `kp` / `kd` | MIT only | Gains used for position and velocity command interfaces |
 | `direction` | `1` | Joint direction; either `1` or `-1` |
 | `gear_ratio` | `1.0` | Additional protocol-side rotations per ROS joint rotation |
 | `position_offset` | `0.0` | ROS joint position offset in radians |
@@ -239,7 +289,7 @@ notation; other integer parameters are decimal. Timeouts and retry counts are
 limited to `2147483647`; only the shutdown interval and shutdown confirmation
 timeout permit zero. `can_timeout_ticks` must be `1`–`4294967295`.
 
-The optional `command_*` limits let a robot use a narrower operating envelope
+Except for PP/CSP multi-turn position, the optional `command_*` limits let a robot use a narrower operating envelope
 without changing the motor model's CAN encoding ranges. They are expressed in
 ROS joint coordinates. Configuration fails if a limit is non-finite, reversed,
 or falls outside the corresponding CAN range after applying `direction`,
@@ -265,7 +315,7 @@ multi-joint CAN command batch is withheld, queued motion commands are cleared,
 and `write()` returns an error to ros2_control. Correct the command and
 reactivate the hardware/controller; do not rely on a clipped target.
 
-Every joint must export all three command interfaces and the three required
+An MIT joint must export all three command interfaces and the three required
 state interfaces. `temperature` and `fault` are optional state interfaces:
 
 ```xml
@@ -333,7 +383,7 @@ The official manuals document `0` as the factory value, which disables the
 watchdog, and `20000` ticks as 1 second. This package rejects zero so that loss
 of host commands eventually forces the motor back to Reset mode.
 
-## Controllers and command modes
+## Controllers and command modes (MIT)
 
 | Command interface | Controller type | Unit | Motor command behavior |
 |---|---|---|---|
@@ -461,11 +511,11 @@ ros2 topic pub --rate 20 \
 | `can_timeout_ticks` | The motor returns to Reset mode after host commands stop |
 | `feedback_timeout_ms` | The hardware returns ERROR after motor feedback stops |
 | `transmit_failure_timeout_ms` | Persistent transmit endpoint loss or a stalled sender returns ERROR |
-| `shutdown_stop_repetitions` | Zero commands and stop commands are repeated |
+| `shutdown_stop_repetitions` | Repeat the mode-specific shutdown sequence |
 | `shutdown_confirmation_timeout_ms` | The hardware waits for Reset mode feedback |
 
 On deactivation, shutdown, error, or destruction while active, the component
-sends a zero command followed by a stop command to every motor. If the ROS
+sends a stop command to every motor, preceded by a neutral frame only for MIT. If the ROS
 transport cannot deliver those commands, the configured motor-side CAN
 watchdog is the final fallback.
 

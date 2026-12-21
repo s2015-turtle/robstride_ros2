@@ -46,3 +46,48 @@ Hardware Component. See the
 [repository README](https://github.com/s2015-turtle/robstride_ros2#readme) for
 supported actuators, safety behavior, configuration parameters, and
 installation instructions.
+
+## Control mode implementation
+
+- `include/robstride_driver/control_mode.hpp` defines run modes and command interfaces.
+- `src/control_mode.cpp` dispatches validation and target construction. The driver
+  owns the transport, locking, lifecycle, watchdog and startup confirmations.
+- `src/control_modes/` holds the per-mode logic. PP and CSP share `position.cpp`.
+  Settings in `before_enable` require readback. The write-only settings in
+  `after_enable` are sent before the first active target.
+- `test_mit`, `test_position`, `test_velocity` and `test_current` cover each mode
+  family. `test_run_modes` exercises a mixed system using a ROS topic peer.
+
+## Constructing control frames directly
+
+The protocol helpers in `robstride_driver/protocol.hpp` follow the
+[EL05 CAN 2.0 manual, section 4.3](https://github.com/RobStride/Product_Information/blob/main/Product%20Literature/CAN2.0/EL05/EL05User%20Manual260713.pdf).
+Check model and firmware support before sending frames. For the high-level
+driver set `JointData::run_mode` before initialization (default `RunMode::Mit`).
+Set `current_limit` for every parameter mode, `speed_limit` for PP/CSP and
+`acceleration` for PP/velocity. Set the joint operating limits independently.
+Use `apply_command_modes()` to claim compatible interfaces. Stop the driver
+if `update_state()` or `send_commands()` returns false.
+
+| RunMode | Register 0x7005 | Target | Related parameters |
+| --- | --- | --- | --- |
+| Mit | 0 | Type 1 via `make_motion_command` | Per-frame gains |
+| Pp | 1 | loc_ref (rad) | vel_max, acc_set |
+| Velocity | 2 | spd_ref (rad/s) | limit_cur, acc_rad |
+| Current | 3 | iq_ref (A) | Check motor current limits |
+| Csp | 5 | loc_ref (rad) | limit_spd |
+
+```cpp
+namespace rs = robstride_driver;
+const auto mode = rs::make_write_run_mode(7, 0xfd, rs::RunMode::Velocity);
+const auto target = rs::make_parameter_target(7, 0xfd, rs::RunMode::Velocity, 1.5f);
+```
+
+These calls only build frames. The caller owns mode confirmation, enable,
+limits, watchdog, feedback and shutdown. Use motor-side units and validate
+limits before encoding. Current in amperes cannot directly substitute for
+joint effort in Nm. Configure PP speed and acceleration before motion.
+`make_parameter_target` returns an empty optional for MIT, unknown modes
+or non-finite targets. A float position target does not extend the Type 2
+feedback range. Verify multi-turn position separately, for example with a
+Type 17 read of `kIndexMechPos` on supported firmware.

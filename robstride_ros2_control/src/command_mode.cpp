@@ -18,6 +18,10 @@ bool set_owned_interface(
       state.velocity_active = active;
       return true;
     }
+    if (key == state.joint_name + "/current") {
+      state.current_active = active;
+      return true;
+    }
     if (key == state.joint_name + "/effort") {
       state.effort_active = active;
       return true;
@@ -59,7 +63,8 @@ bool validate_command_mode_switch(
 
   for (const auto & state : resulting_states) {
     const int active_count = static_cast<int>(state.position_active) +
-      static_cast<int>(state.velocity_active) + static_cast<int>(state.effort_active);
+      static_cast<int>(state.velocity_active) + static_cast<int>(state.effort_active) +
+      static_cast<int>(state.current_active);
     if (active_count > 1) {
       if (error_message) {
         *error_message = "joint '" + state.joint_name +

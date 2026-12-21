@@ -50,6 +50,7 @@ private:
   enum class RuntimeEventKind
   {
     feedback_timeout,
+    parameter_mode_fault,
     recovery_started,
     recovered,
     recovery_failed,
@@ -65,6 +66,7 @@ private:
 
   void receive_frame(can_msgs::msg::Frame::ConstSharedPtr msg);
   bool write_and_confirm_parameter(JointData & joint, uint16_t index, uint32_t value);
+  bool prepare_parameter_mode(JointData & joint);
   bool enable_and_confirm_all();
   void disable_all();
   void log_runtime_events();

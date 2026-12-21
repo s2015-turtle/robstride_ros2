@@ -74,6 +74,29 @@ Frame make_set_zero(uint8_t motor_id, uint8_t host_id)
   return frame;
 }
 
+Frame make_write_run_mode(uint8_t motor_id, uint8_t host_id, RunMode mode)
+{
+  return make_write_u8(motor_id, host_id, kIndexRunMode, static_cast<uint8_t>(mode));
+}
+
+std::optional<Frame> make_parameter_target(
+  uint8_t motor_id, uint8_t host_id, RunMode mode, float value)
+{
+  if (!std::isfinite(value)) {return std::nullopt;}
+  switch (mode) {
+    case RunMode::Pp:
+    case RunMode::Csp:
+      return make_write_float(motor_id, host_id, kIndexLocRef, value);
+    case RunMode::Velocity:
+      return make_write_float(motor_id, host_id, kIndexSpdRef, value);
+    case RunMode::Current:
+      return make_write_float(motor_id, host_id, kIndexIqRef, value);
+    case RunMode::Mit:
+      return std::nullopt;
+  }
+  return std::nullopt;
+}
+
 Frame make_save_parameters(uint8_t motor_id, uint8_t host_id)
 {
   Frame frame;

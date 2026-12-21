@@ -207,7 +207,7 @@ void CanTransport::queue_motion_frames(const std::vector<MotorFrame> & frames)
       if (update.motor_index >= options_.motor_count) {continue;}
       if (pending_motion_frames_[update.motor_index]) {++motion_frames_coalesced_;}
       pending_motion_frames_[update.motor_index] =
-        ActiveFrame{update.frame, update.motor_index, generation};
+        ActiveFrame{update.frame, update.motor_index, generation, update.readback};
       enqueued = true;
     }
     if (enqueued) {
@@ -330,6 +330,10 @@ void CanTransport::publish_active(const ActiveFrame & frame, bool is_recovery)
     ++recovery_frames_transmitted_;
   } else {
     ++motion_frames_transmitted_;
+    // Coalesce the read with its target so queued reads cannot outlive activation.
+    if (frame.readback && publish_unlocked(*frame.readback)) {
+      ++transaction_frames_transmitted_;
+    }
   }
 }
 

@@ -27,7 +27,8 @@ std::vector<CommandModeState> current_command_modes(robstride_driver::RobStrideD
   states.reserve(joints.size());
   for (size_t index = 0; index < joints.size(); ++index) {
     states.push_back(CommandModeState{
-      joints[index].name, modes[index].position, modes[index].velocity, modes[index].effort});
+      joints[index].name, modes[index].position, modes[index].velocity, modes[index].effort,
+      modes[index].current});
   }
   return states;
 }
@@ -121,11 +122,23 @@ RobStrideSystem::on_export_command_interfaces()
   auto interfaces = hardware_interface::SystemInterface::on_export_command_interfaces();
   impl_->commands.clear();
   for (auto & joint : impl_->driver.joints()) {
-    impl_->commands.add(
-      get_command_interface_handle(joint.name + "/position"), joint.command.position);
-    impl_->commands.add(
-      get_command_interface_handle(joint.name + "/velocity"), joint.command.velocity);
-    impl_->commands.add(get_command_interface_handle(joint.name + "/effort"), joint.command.effort);
+    const auto available = joint.available_commands();
+    if (available.position) {
+      impl_->commands.add(
+        get_command_interface_handle(joint.name + "/position"), joint.command.position);
+    }
+    if (available.velocity) {
+      impl_->commands.add(
+        get_command_interface_handle(joint.name + "/velocity"), joint.command.velocity);
+    }
+    if (available.effort) {
+      impl_->commands.add(
+        get_command_interface_handle(joint.name + "/effort"), joint.command.effort);
+    }
+    if (available.current) {
+      impl_->commands.add(
+        get_command_interface_handle(joint.name + "/current"), joint.command.current);
+    }
   }
   if (!impl_->commands.publish()) {
     throw std::runtime_error("Failed to initialize command interfaces");
@@ -154,12 +167,19 @@ std::vector<hardware_interface::CommandInterface> RobStrideSystem::export_comman
 {
   std::vector<hardware_interface::CommandInterface> interfaces;
   for (auto & joint : impl_->driver.joints()) {
-    interfaces.emplace_back(
-      joint.name, hardware_interface::HW_IF_POSITION, &joint.command.position);
-    interfaces.emplace_back(
-      joint.name, hardware_interface::HW_IF_VELOCITY, &joint.command.velocity);
-    interfaces.emplace_back(
-      joint.name, hardware_interface::HW_IF_EFFORT, &joint.command.effort);
+    const auto available = joint.available_commands();
+    if (available.position) {
+      interfaces.emplace_back(joint.name, "position", &joint.command.position);
+    }
+    if (available.velocity) {
+      interfaces.emplace_back(joint.name, "velocity", &joint.command.velocity);
+    }
+    if (available.effort) {
+      interfaces.emplace_back(joint.name, "effort", &joint.command.effort);
+    }
+    if (available.current) {
+      interfaces.emplace_back(joint.name, "current", &joint.command.current);
+    }
   }
   return interfaces;
 }
@@ -254,7 +274,7 @@ hardware_interface::return_type RobStrideSystem::prepare_command_mode_switch(
   modes.reserve(resulting_states.size());
   for (const auto & state : resulting_states) {
     modes.push_back(robstride_driver::ClaimedInterfaces{
-      state.position_active, state.velocity_active, state.effort_active});
+      state.position_active, state.velocity_active, state.effort_active, state.current_active});
   }
   if (!impl_->driver.validate_command_modes(modes, &validation_error)) {
     RCLCPP_ERROR(
@@ -277,7 +297,7 @@ hardware_interface::return_type RobStrideSystem::perform_command_mode_switch(
   modes.reserve(resulting_states.size());
   for (const auto & state : resulting_states) {
     modes.push_back(robstride_driver::ClaimedInterfaces{
-      state.position_active, state.velocity_active, state.effort_active});
+      state.position_active, state.velocity_active, state.effort_active, state.current_active});
   }
   std::string validation_error;
   if (!impl_->driver.apply_command_modes(modes, &validation_error)) {
@@ -298,6 +318,9 @@ hardware_interface::return_type RobStrideSystem::perform_command_mode_switch(
     }
     if (!previous.velocity_active && current.velocity_active) {
       initialized_commands.push_back(current.joint_name + "/velocity");
+    }
+    if (!previous.current_active && current.current_active) {
+      initialized_commands.push_back(current.joint_name + "/current");
     }
     if (!previous.effort_active && current.effort_active) {
       initialized_commands.push_back(current.joint_name + "/effort");

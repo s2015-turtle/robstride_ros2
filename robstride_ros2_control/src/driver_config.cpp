@@ -18,6 +18,7 @@ namespace robstride_ros2_control
 using robstride_driver::DriverConfiguration;
 using robstride_driver::JointData;
 using robstride_driver::Limits;
+using robstride_driver::RunMode;
 namespace
 {
 std::string trimmed(const std::string & text)
@@ -170,8 +171,34 @@ JointData parse_joint(const hardware_interface::ComponentInfo & info)
         number_or_parameter(info.parameters, "effort_wire_max", "effort_max"),
         required_number(info.parameters, "kp_max"), required_number(info.parameters, "kd_max")};
     }
-    joint.kp = required_number(info.parameters, "kp");
-    joint.kd = required_number(info.parameters, "kd");
+    const auto mode = info.parameters.find("control_mode");
+    if (mode != info.parameters.end()) {
+      const auto & value = mode->second;
+      if (value == "pp") {joint.run_mode = RunMode::Pp;}
+      else if (value == "csp") {joint.run_mode = RunMode::Csp;}
+      else if (value == "velocity") {joint.run_mode = RunMode::Velocity;}
+      else if (value == "current") {joint.run_mode = RunMode::Current;}
+      else if (value != "mit") {throw std::runtime_error("unknown control_mode: " + value);}
+    }
+    if (joint.run_mode == RunMode::Mit) {
+      joint.kp = required_number(info.parameters, "kp");
+      joint.kd = required_number(info.parameters, "kd");
+    } else {
+      joint.current_limit = required_number(info.parameters, "limit_cur");
+      if (model != info.parameters.end() &&
+        (model->second == "EL05" || model->second == "EduLite05") && joint.current_limit > 11.0)
+      {
+        throw std::runtime_error("EL05 limit_cur exceeds 11 A");
+      }
+      if (joint.position_mode()) {
+        joint.speed_limit = required_number(
+          info.parameters, joint.run_mode == RunMode::Pp ? "vel_max" : "limit_spd");
+      }
+      if (joint.run_mode == RunMode::Velocity || joint.run_mode == RunMode::Pp) {
+        joint.acceleration = required_number(
+          info.parameters, joint.run_mode == RunMode::Pp ? "acc_set" : "acc_rad");
+      }
+    }
     joint.can_timeout_ticks = static_cast<uint32_t>(parse_integer(
         required_value(info.parameters, "can_timeout_ticks"), "can_timeout_ticks",
         1, std::numeric_limits<uint32_t>::max(), 0));
@@ -262,9 +289,15 @@ JointData parse_joint(const hardware_interface::ComponentInfo & info)
       throw std::runtime_error("command limits must remain within their CAN wire ranges");
     }
 
-    const std::set<std::string> expected_commands{
+    if (!joint.valid_run_mode()) {
+      throw std::runtime_error("invalid current, speed or acceleration limit for control_mode");
+    }
+    std::set<std::string> expected_commands{
       hardware_interface::HW_IF_POSITION, hardware_interface::HW_IF_VELOCITY,
       hardware_interface::HW_IF_EFFORT};
+    if (joint.position_mode()) {expected_commands = {"position"};}
+    if (joint.run_mode == RunMode::Velocity) {expected_commands = {"velocity"};}
+    if (joint.run_mode == RunMode::Current) {expected_commands = {"current"};}
     std::set<std::string> actual_commands;
     for (const auto & interface : info.command_interfaces) {
       if (!interface.data_type.empty() && interface.data_type != "double") {
@@ -272,7 +305,10 @@ JointData parse_joint(const hardware_interface::ComponentInfo & info)
       }
       actual_commands.insert(interface.name);
     }
-    if (actual_commands != expected_commands || info.command_interfaces.size() != 3) {
+    if (actual_commands != expected_commands || info.command_interfaces.size() != expected_commands.size()) {
+      if (joint.run_mode != RunMode::Mit) {
+        throw std::runtime_error("control_mode requires only " + *expected_commands.begin());
+      }
       throw std::runtime_error("command interfaces must be position, velocity and effort");
     }
 
@@ -366,6 +402,9 @@ try
   configuration.joints.reserve(info.joints.size());
   for (const auto & joint_info : info.joints) {
     auto joint = parse_joint(joint_info);
+    if (settings.set_zero_on_start && joint.run_mode != RunMode::Mit) {
+      throw std::runtime_error("set_zero_on_activate requires MIT mode on every joint");
+    }
     if (!configured_can_ids.insert(joint.can_id).second) {
       throw std::runtime_error("duplicate can_id " + std::to_string(joint.can_id));
     }

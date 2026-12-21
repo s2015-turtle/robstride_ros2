@@ -8,6 +8,7 @@
 #include <string>
 #include <utility>
 
+#include "robstride_driver/control_mode.hpp"
 #include "robstride_driver/protocol.hpp"
 
 namespace robstride_driver
@@ -27,6 +28,7 @@ struct CommandValues
   double position{std::numeric_limits<double>::quiet_NaN()};
   double velocity{0.0};
   double effort{0.0};
+  double current{0.0};  // A, before direction reversal
 };
 
 struct CommandLimits
@@ -52,13 +54,6 @@ struct CommandLimits
   {
     return std::isfinite(value) && effort_min <= value && value <= effort_max;
   }
-};
-
-struct ClaimedInterfaces
-{
-  bool position{false};
-  bool velocity{false};
-  bool effort{false};
 };
 
 struct FeedbackStatus
@@ -137,6 +132,38 @@ struct JointData
   FeedbackStatus feedback_status{};
   ParameterStatus parameter_status{};
   RecoveryState recovery{};
+  RunMode run_mode{RunMode::Mit};
+  double speed_limit{0.0};    // motor rad/s
+  double current_limit{0.0};  // A
+  double acceleration{0.0};   // motor rad/s^2
+  double hold_position{std::numeric_limits<double>::quiet_NaN()};
+  std::chrono::steady_clock::time_point position_received_at{};
+
+  bool position_mode() const noexcept {return is_position_mode(run_mode);}
+
+  ClaimedInterfaces available_commands() const noexcept
+  {
+    return robstride_driver::available_commands(run_mode);
+  }
+
+  bool supports(ClaimedInterfaces mode) const noexcept
+  {
+    const auto available = available_commands();
+    return (!mode.position || available.position) && (!mode.velocity || available.velocity) &&
+           (!mode.effort || available.effort) && (!mode.current || available.current);
+  }
+
+  bool parameter_feedback_ok(
+    std::chrono::steady_clock::time_point now, std::chrono::milliseconds timeout) const noexcept
+  {
+    return feedback_status.received && feedback_status.mode == kMotorModeRun &&
+           feedback.fault == 0 && now - feedback_status.timestamp <= timeout &&
+           (!position_mode() || (now - position_received_at <= timeout &&
+           command_limits.contains_position(feedback.position)));
+  }
+
+  bool valid_run_mode() const noexcept;
+  std::optional<Frame> parameter_target(uint8_t host_id) const noexcept;
 
   // Every clamp/encoding range used by a neutral command must preserve zero.
   // Position is intentionally excluded: its origin need not be in the operating range.
@@ -207,18 +234,7 @@ struct JointData
     return std::pair<double, double>{range.first, range.second};
   }
 
-  std::optional<double> checked_joint_to_motor_position(double position) const noexcept
-  {
-    const auto range = joint_position_range();
-    if (!range || !std::isfinite(position) ||
-      position < range->first || position > range->second)
-    {
-      return std::nullopt;
-    }
-    const double motor_position = direction * (position - position_offset) * gear_ratio;
-    if (!motor_position_within_roundoff(motor_position)) {return std::nullopt;}
-    return std::clamp(motor_position, limits.position_min, limits.position_max);
-  }
+  std::optional<double> checked_joint_to_motor_position(double position) const noexcept;
 
   double joint_to_motor_effort(double joint_effort) const noexcept
   {

@@ -10,6 +10,7 @@
 #include <rclcpp/logging.hpp>
 
 #include "robstride_driver/protocol.hpp"
+#include "control_modes/modes.hpp"
 
 namespace robstride_driver
 {
@@ -58,6 +59,12 @@ bool RobStrideDriver::initialize(DriverConfiguration configuration)
         joint.name.c_str(), range);
       return false;
     }
+    if (!joint.valid_run_mode() ||
+      (joint.run_mode != RunMode::Mit && configuration.settings.set_zero_on_start))
+    {
+      RCLCPP_ERROR(logger_, "Joint '%s': invalid run mode, limits or zeroing", joint.name.c_str());
+      return false;
+    }
     const auto & command = joint.command_limits;
     if (joint.can_id == 0 || joint.can_timeout_ticks == 0 ||
       !can_ids.insert(joint.can_id).second ||
@@ -82,7 +89,7 @@ bool RobStrideDriver::initialize(DriverConfiguration configuration)
   }
   runtime_events_.clear();
   runtime_events_.reserve(joints_.size());
-  command_snapshot_.resize(joints_.size());
+  command_snapshot_.assign(joints_.size(), CanTransport::MotorFrame{});
   recovery_updates_.clear();
   recovery_updates_.reserve(joints_.size());
   for (size_t index = 0; index < joints_.size(); ++index) {
@@ -135,11 +142,26 @@ bool RobStrideDriver::start()
   }
 
   for (auto & joint : joints_) {
-    if (settings_.clear_faults_on_start) {
-      transport_->send_transaction(make_stop(joint.can_id, settings_.host_id, true));
+    if (settings_.clear_faults_on_start || joint.run_mode != RunMode::Mit) {
+      const auto requested = std::chrono::steady_clock::now();
+      transport_->send_transaction(
+        make_stop(joint.can_id, settings_.host_id, settings_.clear_faults_on_start));
+      if (joint.run_mode != RunMode::Mit) {
+        std::unique_lock<std::mutex> lock(state_mutex_);
+        if (!feedback_condition_.wait_for(lock, settings_.startup_confirmation_timeout, [&]() {
+            return joint.feedback_status.received && joint.feedback_status.timestamp >= requested &&
+                   joint.feedback_status.mode == kMotorModeReset && joint.feedback.fault == 0;
+          }))
+        {
+          lock.unlock();
+          RCLCPP_ERROR(logger_, "Joint '%s': reset not confirmed before setup", joint.name.c_str());
+          disable_all();
+          return false;
+        }
+      }
     }
     if (!write_and_confirm_parameter(joint, kIndexCanTimeout, joint.can_timeout_ticks) ||
-      !write_and_confirm_parameter(joint, kIndexRunMode, 0))
+      !write_and_confirm_parameter(joint, kIndexRunMode, static_cast<uint8_t>(joint.run_mode)))
     {
       disable_all();
       return false;
@@ -194,6 +216,15 @@ bool RobStrideDriver::update_state()
       auto & joint = joints_[joint_index];
       if (joint.feedback_status.received) {joint.state = joint.feedback;}
 
+      if (joint.run_mode != RunMode::Mit) {
+        if (!joint.parameter_feedback_ok(now, settings_.feedback_timeout))
+        {
+          runtime_events_.push_back(RuntimeEvent{RuntimeEventKind::parameter_mode_fault, joint_index});
+          read_failed = true;
+          break;
+        }
+        continue;
+      }
       if (settings_.fail_on_feedback_timeout) {
         const auto reference =
           joint.feedback_status.received ? joint.feedback_status.timestamp : activated_at_;
@@ -241,7 +272,12 @@ bool RobStrideDriver::update_state()
       }
     }
   }
-  transport_->apply_recovery_updates(recovery_updates_);
+  if (read_failed && runtime_events_.back().kind == RuntimeEventKind::parameter_mode_fault) {
+    command_rejected_ = true;
+    transport_->disable_active_commands();
+  } else {
+    transport_->apply_recovery_updates(recovery_updates_);
+  }
   log_runtime_events();
   return !read_failed;
 }
@@ -258,65 +294,26 @@ bool RobStrideDriver::send_commands()
     if (!active_) {return true;}
     for (size_t joint_index = 0; joint_index < joints_.size(); ++joint_index) {
       const auto & joint = joints_[joint_index];
-      const auto reject = [&](const char * name, double value, double minimum, double maximum) {
-          rejection = "Joint '" + joint.name + "': " + name + " command " +
-            std::to_string(value) + " is outside [" + std::to_string(minimum) + ", " +
-            std::to_string(maximum) + "]";
-        };
-      if (joint.claimed.position &&
-        !joint.command_limits.contains_position(joint.command.position))
-      {
-        reject("position", joint.command.position, joint.command_limits.position_min,
-          joint.command_limits.position_max);
-        break;
+      if (joint.run_mode != RunMode::Mit) {
+        if (!joint.parameter_feedback_ok(std::chrono::steady_clock::now(), settings_.feedback_timeout)) {
+          rejection = "Joint '" + joint.name + "': missing or invalid parameter-mode feedback";
+          break;
+        }
+        const auto target = joint.parameter_target(settings_.host_id);
+        if (!target) {
+          rejection = "Joint '" + joint.name + "': invalid parameter target or interface";
+          break;
+        }
+        auto & snapshot = command_snapshot_[joint_index];
+        snapshot.frame = *target;
+        if (joint.position_mode()) {
+          snapshot.readback = make_read_parameter(joint.can_id, settings_.host_id, kIndexMechPos);
+        }
+        continue;
       }
-      if (joint.claimed.velocity &&
-        !joint.command_limits.contains_velocity(joint.command.velocity))
-      {
-        reject("velocity", joint.command.velocity, joint.command_limits.velocity_min,
-          joint.command_limits.velocity_max);
-        break;
-      }
-      if (joint.claimed.effort && !joint.command_limits.contains_effort(joint.command.effort)) {
-        reject("effort", joint.command.effort, joint.command_limits.effort_min,
-          joint.command_limits.effort_max);
-        break;
-      }
-      // An unclaimed position interface has no position target; kp=0 makes this neutral.
-      const auto checked_position = joint.claimed.position ?
-        joint.checked_joint_to_motor_position(joint.command.position) : std::optional<double>{0.0};
-      const double motor_position = checked_position.value_or(
-        std::numeric_limits<double>::quiet_NaN());
-      const double motor_velocity =
-        joint.claimed.velocity ? joint.direction * joint.command.velocity * joint.gear_ratio : 0.0;
-      const double motor_effort =
-        joint.claimed.effort ? joint.joint_to_motor_effort(joint.command.effort) : 0.0;
-      if (!checked_position)
-      {
-        reject("motor position", motor_position, joint.limits.position_min,
-          joint.limits.position_max);
-        break;
-      }
-      if (!std::isfinite(motor_velocity) || motor_velocity < joint.limits.velocity_min ||
-        motor_velocity > joint.limits.velocity_max)
-      {
-        reject("motor velocity", motor_velocity, joint.limits.velocity_min,
-          joint.limits.velocity_max);
-        break;
-      }
-      if (!std::isfinite(motor_effort) || motor_effort < joint.limits.effort_min ||
-        motor_effort > joint.limits.effort_max || motor_effort < joint.limits.effort_wire_min ||
-        motor_effort > joint.limits.effort_wire_max)
-      {
-        reject("motor effort", motor_effort,
-          std::max(joint.limits.effort_min, joint.limits.effort_wire_min),
-          std::min(joint.limits.effort_max, joint.limits.effort_wire_max));
-        break;
-      }
-      const double kp = joint.claimed.position ? joint.kp : 0.0;
-      const double kd = (joint.claimed.position || joint.claimed.velocity) ? joint.kd : 0.0;
-      command_snapshot_[joint_index].frame = make_motion_command(
-        joint.can_id, joint.limits, motor_position, motor_velocity, motor_effort, kp, kd);
+      const auto target = modes::mit_target(joint, rejection);
+      if (!target) {break;}
+      command_snapshot_[joint_index].frame = *target;
     }
   }
   if (!rejection.empty()) {
@@ -400,7 +397,17 @@ bool RobStrideDriver::validate_command_modes_locked(
   const auto now = std::chrono::steady_clock::now();
   for (size_t index = 0; index < joints_.size(); ++index) {
     const auto & joint = joints_[index];
-    if (joint.claimed.position || !modes[index].position) {continue;}
+    if (!joint.supports(modes[index])) {
+      if (error) {*error = "Joint '" + joint.name + "': incompatible command interface";}
+      return false;
+    }
+    if (joint.position_mode()) {
+      if (joint.claimed.position == modes[index].position) {continue;}
+      if (now - joint.position_received_at > settings_.feedback_timeout) {
+        if (error) {*error = "Joint '" + joint.name + "': stale mechPos";}
+        return false;
+      }
+    } else if (joint.claimed.position || !modes[index].position) {continue;}
     const auto & status = joint.feedback_status;
     const double position = joint.feedback.position;
     if (!status.received || status.timestamp > now ||
@@ -446,6 +453,10 @@ bool RobStrideDriver::apply_command_modes(
     if (!previous.position && joint.claimed.position) {
       joint.command.position = joint.feedback.position;
     }
+    if (joint.position_mode() && previous.position && !joint.claimed.position) {
+      joint.hold_position = joint.feedback.position;
+    }
+    if (!previous.current && joint.claimed.current) {joint.command.current = 0.0;}
     if (!previous.velocity && joint.claimed.velocity) {joint.command.velocity = 0.0;}
     if (!previous.effort && joint.claimed.effort) {joint.command.effort = 0.0;}
   }
@@ -515,6 +526,7 @@ void RobStrideDriver::receive_frame(can_msgs::msg::Frame::ConstSharedPtr msg)
     ++parameter_frames_received_;
     std::lock_guard<std::mutex> lock(state_mutex_);
     auto & joint = joints_[joint_entry->second];
+    modes::record_position(joint, *parameter, std::chrono::steady_clock::now());
     joint.parameter_status.received = true;
     joint.parameter_status.index = parameter->index;
     joint.parameter_status.value = parameter->value;
@@ -532,8 +544,10 @@ void RobStrideDriver::receive_frame(can_msgs::msg::Frame::ConstSharedPtr msg)
   record_feedback(joint_entry->second, received_at, *decoded);
   std::lock_guard<std::mutex> lock(state_mutex_);
   auto & joint = joints_[joint_entry->second];
-  joint.feedback.position =
-    joint.direction * (decoded->position / joint.gear_ratio) + joint.position_offset;
+  if (!joint.position_mode()) {
+    joint.feedback.position =
+      joint.direction * (decoded->position / joint.gear_ratio) + joint.position_offset;
+  }
   joint.feedback.velocity = joint.direction * (decoded->velocity / joint.gear_ratio);
   joint.feedback.effort = joint.motor_to_joint_effort(decoded->effort);
   joint.feedback.temperature = decoded->temperature;
@@ -608,14 +622,73 @@ bool RobStrideDriver::write_and_confirm_parameter(
   return false;
 }
 
+bool RobStrideDriver::prepare_parameter_mode(JointData & joint)
+{
+  const auto confirm = [&](uint16_t index, float value) {
+      return write_and_confirm_parameter(joint, index, float_to_parameter_bits(value));
+    };
+  const auto setup = modes::parameter_setup(joint);
+  if (!setup) {return false;}
+  for (const auto & setting : setup->before_enable) {
+    if (setting && !confirm(setting->index, setting->value)) {return false;}
+  }
+  joint.command = CommandValues{};
+  if (!joint.position_mode()) {return confirm(setup->target, 0.0f);}
+
+  // Never seed a multi-turn position from wrapped Type 2 feedback.
+  const auto requested = std::chrono::steady_clock::now();
+  transport_->send_transaction(make_read_parameter(joint.can_id, settings_.host_id, kIndexMechPos));
+  std::unique_lock<std::mutex> lock(state_mutex_);
+  if (!feedback_condition_.wait_for(lock, settings_.startup_confirmation_timeout, [&]() {
+      return joint.position_received_at >= requested;
+    }) || !joint.command_limits.contains_position(joint.feedback.position))
+  {
+    RCLCPP_ERROR(logger_, "Joint '%s': missing or out-of-range mechPos", joint.name.c_str());
+    return false;
+  }
+  joint.hold_position = joint.feedback.position;
+  joint.command.position = joint.hold_position;
+  const auto motor = joint.checked_joint_to_motor_position(joint.hold_position);
+  lock.unlock();
+  return motor && confirm(setup->target, *motor);
+}
+
 bool RobStrideDriver::enable_and_confirm_all()
 {
   for (int attempt = 1; attempt <= settings_.startup_retries; ++attempt) {
+    for (auto & joint : joints_) {
+      if (joint.run_mode != RunMode::Mit && !prepare_parameter_mode(joint)) {return false;}
+    }
     const auto requested_at = std::chrono::steady_clock::now();
+    {
+      std::lock_guard<std::mutex> lock(state_mutex_);
+      for (const auto & joint : joints_) {
+        if (joint.position_mode() &&
+          (requested_at - joint.position_received_at > settings_.feedback_timeout ||
+          joint.feedback.position != joint.hold_position))
+        {
+          return false;
+        }
+      }
+    }
     for (const auto & joint : joints_) {
       transport_->send_transaction(make_enable(joint.can_id, settings_.host_id));
-      transport_->send_transaction(make_motion_command(
-          joint.can_id, joint.limits, 0.0, 0.0, 0.0, 0.0, 0.0));
+      if (joint.run_mode == RunMode::Mit) {
+        transport_->send_transaction(modes::neutral_mit(joint));
+        continue;
+      }
+      // These registers are write-only on EL05.
+      const auto setup = modes::parameter_setup(joint);
+      if (!setup) {return false;}
+      for (const auto & setting : setup->after_enable) {
+        if (setting) {
+          transport_->send_transaction(make_write_float(
+              joint.can_id, settings_.host_id, setting->index, setting->value));
+        }
+      }
+      const auto neutral = joint.parameter_target(settings_.host_id);
+      if (!neutral) {return false;}
+      transport_->send_transaction(*neutral);
     }
 
     std::unique_lock<std::mutex> lock(state_mutex_);
@@ -625,10 +698,15 @@ bool RobStrideDriver::enable_and_confirm_all()
         return std::all_of(joints_.begin(), joints_.end(), [requested_at](const JointData & joint) {
           return joint.feedback_status.received &&
                  joint.feedback_status.timestamp >= requested_at &&
-                 joint.feedback_status.mode == kMotorModeRun;
+                 joint.feedback_status.mode == kMotorModeRun &&
+                 (joint.run_mode == RunMode::Mit || joint.feedback.fault == 0);
         });
       });
     if (confirmed) {return true;}
+    // Do not reconfigure a partially enabled set of parameter-mode motors.
+    if (std::any_of(joints_.begin(), joints_.end(), [](const JointData & joint) {
+        return joint.run_mode != RunMode::Mit;
+      })) {return false;}
     RCLCPP_WARN(
       logger_, "Motor enable confirmation attempt %d/%d failed",
       attempt, settings_.startup_retries);
@@ -649,8 +727,9 @@ void RobStrideDriver::disable_all()
   bool stop_frames_acknowledged = false;
   for (int attempt = 0; attempt < settings_.stop_repetitions; ++attempt) {
     for (const auto & joint : joints_) {
-      transport_->send_transaction(
-        make_motion_command(joint.can_id, joint.limits, 0.0, 0.0, 0.0, 0.0, 0.0));
+      if (joint.run_mode == RunMode::Mit) {
+        transport_->send_transaction(modes::neutral_mit(joint));
+      }
       transport_->send_transaction(make_stop(joint.can_id, settings_.host_id));
     }
     stop_frames_acknowledged =
@@ -688,7 +767,11 @@ void RobStrideDriver::log_runtime_events()
 {
   for (const auto & event : runtime_events_) {
     const auto & joint = joints_[event.joint_index];
-    if (event.kind == RuntimeEventKind::feedback_timeout) {
+    if (event.kind == RuntimeEventKind::parameter_mode_fault) {
+      RCLCPP_ERROR_THROTTLE(
+        logger_, *log_clock_, 1000, "Joint '%s': invalid feedback, fault or non-Run state; "
+        "reactivation required", joint.name.c_str());
+    } else if (event.kind == RuntimeEventKind::feedback_timeout) {
       RCLCPP_ERROR_THROTTLE(
         logger_, *log_clock_, 1000, "Feedback timeout for joint '%s'", joint.name.c_str());
     } else if (event.kind == RuntimeEventKind::recovery_started) {

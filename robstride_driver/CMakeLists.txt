@@ -14,6 +14,11 @@ find_package(Threads REQUIRED)
 
 add_library(${PROJECT_NAME} SHARED
   src/can_transport.cpp
+  src/control_mode.cpp
+  src/control_modes/mit.cpp
+  src/control_modes/position.cpp
+  src/control_modes/velocity.cpp
+  src/control_modes/current.cpp
   src/driver.cpp
   src/metrics.cpp
   src/motor_profile.cpp
@@ -55,6 +60,13 @@ if(BUILD_TESTING)
   target_link_libraries(test_can_transport ${PROJECT_NAME})
   ament_add_gtest(test_joint_data test/test_joint_data.cpp)
   target_link_libraries(test_joint_data ${PROJECT_NAME})
+  foreach(mode IN ITEMS mit position velocity current)
+    ament_add_gtest(test_${mode} test/test_${mode}.cpp)
+    target_link_libraries(test_${mode} ${PROJECT_NAME})
+    target_include_directories(test_${mode} PRIVATE src)
+  endforeach()
+  ament_add_gtest(test_run_modes test/test_run_modes.cpp)
+  target_link_libraries(test_run_modes ${PROJECT_NAME})
   ament_add_gtest(test_command_safety test/test_command_safety.cpp)
   target_link_libraries(test_command_safety ${PROJECT_NAME})
   ament_add_gtest(test_executor_exceptions test/test_executor_exceptions.cpp TIMEOUT 90)
