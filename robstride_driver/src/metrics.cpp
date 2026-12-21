@@ -36,6 +36,9 @@ AtomicMotorFeedback::AtomicMotorFeedback() noexcept
 void AtomicMotorFeedback::store(const MotorFeedbackSample & sample) noexcept
 {
   sequence_.fetch_add(1, std::memory_order_seq_cst);
+  // Pair with the reader fence through any relaxed field that observes this
+  // update. The final sequence check must then see at least this odd value.
+  std::atomic_thread_fence(std::memory_order_release);
   count_.store(sample.count, std::memory_order_relaxed);
   last_received_at_ns_.store(sample.last_received_at_ns, std::memory_order_relaxed);
   maximum_gap_ns_.store(sample.maximum_gap_ns, std::memory_order_relaxed);
@@ -57,6 +60,7 @@ MotorFeedbackSample AtomicMotorFeedback::load() const noexcept
     sample.mode = mode_.load(std::memory_order_relaxed);
     sample.fault_flags = fault_flags_.load(std::memory_order_relaxed);
     sample.temperature = bits_double(temperature_bits_.load(std::memory_order_relaxed));
+    std::atomic_thread_fence(std::memory_order_acquire);
     const uint64_t after = sequence_.load(std::memory_order_seq_cst);
     if (before == after) {return sample;}
   }
