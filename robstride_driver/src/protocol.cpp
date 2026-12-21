@@ -74,6 +74,16 @@ Frame make_set_zero(uint8_t motor_id, uint8_t host_id)
   return frame;
 }
 
+Frame make_save_parameters(uint8_t motor_id, uint8_t host_id)
+{
+  Frame frame;
+  frame.id = base_id(kTypeSaveParameters, host_id, motor_id);
+  for (size_t i = 0; i < frame.data.size(); ++i) {
+    frame.data[i] = static_cast<uint8_t>(i + 1);
+  }
+  return frame;
+}
+
 Frame make_read_parameter(uint8_t motor_id, uint8_t host_id, uint16_t index)
 {
   Frame frame;
@@ -104,13 +114,26 @@ Frame make_write_u32(uint8_t motor_id, uint8_t host_id, uint16_t index, uint32_t
 
 Frame make_write_float(uint8_t motor_id, uint8_t host_id, uint16_t index, float value)
 {
-  Frame frame = make_write_u8(motor_id, host_id, index, 0);
+  return make_write_u32(motor_id, host_id, index, float_to_parameter_bits(value));
+}
+
+uint32_t float_to_parameter_bits(float value)
+{
   uint32_t raw = 0;
   std::memcpy(&raw, &value, sizeof(raw));
-  for (size_t i = 0; i < 4; ++i) {
-    frame.data[4 + i] = static_cast<uint8_t>((raw >> (8 * i)) & 0xff);
-  }
-  return frame;
+  return raw;
+}
+
+float parameter_bits_to_float(uint32_t bits)
+{
+  float value = 0.0f;
+  std::memcpy(&value, &bits, sizeof(value));
+  return value;
+}
+
+float parameter_response_float(const ParameterResponse & response)
+{
+  return parameter_bits_to_float(response.value);
 }
 
 std::optional<Feedback> decode_feedback(
