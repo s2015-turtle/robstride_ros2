@@ -2,6 +2,14 @@
 Changelog for package robstride_ros2_control
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+0.4.0 (2026-12-21)
+------------------
+* Select control_mode per joint at configuration time. MIT remains the default.
+* Export position for PP/CSP, velocity for velocity control and current in
+  amperes for current control. Keep the standard three state interfaces.
+* Validate mode settings and reject set_zero_on_activate for non-MIT joints.
+* Contributors: Y.K
+
 0.3.0 (2026-11-04)
 ------------------
 * Support framework-managed hardware interfaces in ros2_control 6.12 and later,

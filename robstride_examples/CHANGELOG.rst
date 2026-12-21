@@ -2,6 +2,12 @@
 Changelog for package robstride_examples
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+0.4.0 (2026-12-21)
+------------------
+* Synchronize the example package with the 0.4.0 driver and plugin.
+  The supplied example still uses MIT and sets zero on activation.
+* Contributors: Y.K
+
 0.3.0 (2026-11-04)
 ------------------
 * Add opt-in controller_manager-to-vcan integration tests for command topics,

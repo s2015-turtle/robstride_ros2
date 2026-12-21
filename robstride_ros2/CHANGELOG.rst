@@ -2,6 +2,12 @@
 Changelog for package robstride_ros2
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+0.4.0 (2026-12-21)
+------------------
+* Update the aggregate installation package for the 0.4.0 driver, plugin
+  and examples. Keep the robstride_ros2/RobStrideSystem plugin identifier.
+* Contributors: Y.K
+
 0.3.0 (2026-11-04)
 ------------------
 * Synchronize all four packages at 0.3.0 for strict operational command rejection,
