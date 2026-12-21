@@ -2,6 +2,18 @@
 Repository changelog for robstride_ros2
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+0.4.0 (2026-12-21)
+------------------
+* Add per-joint PP, CSP, velocity and current modes alongside the default MIT
+  mode. The new modes are experimental and require firmware validation.
+* Read multi-turn position through mechPos for PP and CSP. Use a separate
+  current command in amperes. Retain effort feedback in Nm.
+* Add protocol helpers for parameter targets, float readback and Type 22 save.
+* Order concurrent diagnostic snapshot reads and writes.
+* Test all five modes with a simulated ROS topic peer. Remove end-of-life
+  Kilted from CI and the supported distribution list.
+* Contributors: Tatsuki Yano, Y.K
+
 0.3.0 (2026-11-04)
 ------------------
 * Reject out-of-range operational commands instead of clamping. An invalid

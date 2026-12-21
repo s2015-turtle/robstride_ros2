@@ -2,6 +2,16 @@
 Changelog for package robstride_driver
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+0.4.0 (2026-12-21)
+------------------
+* Support MIT, PP, CSP, velocity and current control on the same bus.
+* Add run-mode, float readback and parameter-save frame helpers. Saving remains explicit.
+* Use mechPos for PP/CSP startup and periodic feedback. Require reactivation
+  on parameter-mode feedback loss, faults or unexpected loss of Run.
+* Order concurrent motor feedback snapshots with acquire and release fences.
+* Exercise mixed-mode activation, command handling and shutdown with a ROS topic peer.
+* Contributors: Tatsuki Yano, Y.K
+
 0.3.0 (2026-11-04)
 ------------------
 * Reject out-of-range position, velocity and effort commands without clamping;

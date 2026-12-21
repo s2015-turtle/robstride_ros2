@@ -24,6 +24,16 @@ repository. A Japanese README is available as
 - A nonzero motor-side CAN watchdog configured on every activation
 - CAN traffic, command-coalescing, and per-motor feedback diagnostics
 
+## Upgrading from 0.3.x to 0.4.0
+
+Rebuild the four packages and any C++ clients together. Existing MIT descriptions
+keep their default behavior and plugin ID. Kilted has reached end of life and
+is no longer tested. See [per-joint control modes](#per-joint-control-modes-experimental-beyond-mit)
+before opting in to the experimental modes. The supplied example and Xacro
+interface macro target MIT. Declare other joints directly, disable
+`set_zero_on_activate` system-wide and verify firmware behavior and CAN load
+on your hardware. The mixed-mode tests use simulated motors.
+
 ## Upgrading from 0.2.x to 0.3.0
 
 Out-of-range commands now fail the complete multi-joint command batch instead

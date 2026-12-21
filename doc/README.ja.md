@@ -18,6 +18,12 @@ CAN frameの送受信には`can_msgs/msg/Frame` topicを使用します。core p
 - activateのたびにmotor側CAN watchdogを非ゼロ値へ設定
 - CAN traffic、command coalescing、モーター別feedbackのdiagnostics
 
+## 0.3.xから0.4.0への更新
+
+4パッケージと依存するC++クライアントをまとめて再ビルドしてください。既存のMIT設定とプラグインIDは引き続き使えます。サポートが終了したKiltedはCI対象から外しました。
+
+PP・CSP・速度・電流モードは実験機能です。後述の「関節ごとの制御モード」を確認してください。付属サンプルとインターフェース用XacroマクロはMIT向けです。ほかのモードを使う場合はjointを直接記述し、システム全体で`set_zero_on_activate`をfalseにします。混在テストには模擬モーターを使用しています。実機ではファームウェアの挙動とCAN負荷を確認してください。
+
 ## 0.2.xから0.3.0への更新
 
 範囲外指令はclampされず、全joint分の指令送信が拒否されます。指令を修正してhardware/controllerを再有効化してください。位置制御の有効化には、運用範囲内の新しい位置feedbackも必要です。
