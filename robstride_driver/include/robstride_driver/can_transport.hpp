@@ -48,6 +48,7 @@ public:
   {
     size_t motor_index{0};
     Frame frame{};
+    std::optional<Frame> readback{};
   };
 
   struct RecoveryUpdate
@@ -88,6 +89,7 @@ private:
     Frame frame;
     size_t motor_index{0};
     uint64_t generation{0};
+    std::optional<Frame> readback{};
   };
 
   void publish_transaction(const Frame & frame);

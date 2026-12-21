@@ -322,3 +322,51 @@ TEST(DriverConfig, RejectsNonPositiveTransmitFailureTimeout)
     EXPECT_THROW(rs::parse_driver_configuration(hardware), std::runtime_error) << value;
   }
 }
+
+TEST(DriverConfig, MixedRunModesWithMinimalCommandInterfaces)
+{
+  auto info = valid_hardware_info();
+  for (const auto * mode : {"pp", "csp", "velocity", "current"}) {
+    auto joint = info.joints.front();
+    joint.name = mode;
+    auto & p = joint.parameters;
+    p["can_id"] = std::to_string(info.joints.size() + 1);
+    p["control_mode"] = mode;
+    p["limit_cur"] = "3";
+    p.erase("kp");
+    p.erase("kd");
+    if (joint.name == "csp" || joint.name == "pp") {
+      p["command_position_min"] = "-100";
+      p["command_position_max"] = "100";
+      p[joint.name == "csp" ? "limit_spd" : "vel_max"] = "5";
+      if (joint.name == "pp") {p["acc_set"] = "10";}
+      joint.command_interfaces = {interface("position")};
+    } else {
+      if (joint.name == "velocity") {p["acc_rad"] = "10";}
+      joint.command_interfaces = {interface(mode)};
+    }
+    info.joints.push_back(joint);
+  }
+  using robstride_driver::RunMode;
+  const auto config = rs::parse_driver_configuration(info);
+  ASSERT_EQ(config.joints.size(), 5u);
+  EXPECT_EQ(config.joints[0].run_mode, RunMode::Mit);
+  EXPECT_EQ(config.joints[1].run_mode, RunMode::Pp);
+  EXPECT_EQ(config.joints[2].run_mode, RunMode::Csp);
+  EXPECT_EQ(config.joints[3].run_mode, RunMode::Velocity);
+  EXPECT_EQ(config.joints[4].run_mode, RunMode::Current);
+  info.hardware_parameters["set_zero_on_activate"] = "true";
+  EXPECT_THROW(rs::parse_driver_configuration(info), std::runtime_error);
+  info.hardware_parameters.clear();
+  info.joints.back().command_interfaces = {interface("effort")};
+  EXPECT_THROW(rs::parse_driver_configuration(info), std::runtime_error);
+  info.joints.pop_back();
+  info.joints.back().parameters.erase("acc_rad");
+  EXPECT_THROW(rs::parse_driver_configuration(info), std::runtime_error);
+  info.joints.pop_back();
+  info.joints.back().parameters["limit_spd"] = "0";
+  EXPECT_THROW(rs::parse_driver_configuration(info), std::runtime_error);
+  info.joints.pop_back();
+  info.joints.back().parameters["control_mode"] = "unknown";
+  EXPECT_THROW(rs::parse_driver_configuration(info), std::runtime_error);
+}

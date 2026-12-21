@@ -8,7 +8,7 @@ CAN frameの送受信には`can_msgs/msg/Frame` topicを使用します。core p
 ## 主な機能
 
 - 1つのCAN bus上にある複数のアクチュエータを、1つの`ros2_control` SystemInterfaceで管理
-- 各jointで位置・速度・effort command interfaceを使用可能
+- 各jointでMIT、PP、CSP、速度、電流モードを選択可能
 - モーターごとに異なるcommand modeを同時に使用可能
 - RS00、RS01、RS02、RS03、RS04、RS05、RS06、EL05の型番別profile
 - 位置、速度、トルク、温度、faultのfeedback
@@ -144,7 +144,7 @@ ros2 topic pub --rate 20 \
 | `startup_confirmation_timeout_ms` | `500` | parameterと有効化確認の1試行あたりのtimeout |
 | `startup_retries` | `3` | 起動時のparameter設定と有効化の最大試行回数 |
 
-Hardwareがactiveの間は、各モーターの動作状態を監視します。モーターが意図せずRun以外へ移行するとWARNを出力し、自動的に再度有効化します。Runへの復帰を確認すると指令送信を再開します。`run_mode_recovery_timeout_ms`以内に復帰しない場合はHardwareがERRORを返し、すべてのモーターを停止します。
+Hardwareがactiveの間は、各モーターの動作状態を監視します。MITモードのモーターが意図せずRun以外へ移行するとWARNを出力し、自動的に再度有効化します。Runへの復帰を確認すると指令送信を再開します。`run_mode_recovery_timeout_ms`以内に復帰しない場合はHardwareがERRORを返し、すべてのモーターを停止します。
 
 active中は送信経路も監視します。CAN bridgeの送信topic endpointが一時的に消失した
 場合は、間引いたWARNを出して復帰を待ちます。endpointの消失または送信workerの停滞が
@@ -158,6 +158,41 @@ active中は送信経路も監視します。CAN bridgeの送信topic endpoint�
   <plugin>robstride_ros2/RobStrideSystem</plugin>
 </hardware>
 ```
+
+## 関節ごとの制御モード（MIT以外は実験機能）
+
+`control_mode`は設定時に選択します。省略時は従来どおりMITです。ほかのモードではjointを直接記述し、状態は共通でposition、velocity、effortを宣言します。
+
+| control_mode | 必要なcommand interface | 必須のモード別設定 |
+|---|---|---|
+| `mit` | position, velocity, effort | `kp`, `kd` |
+| `pp` | position | `limit_cur`, `vel_max`, `acc_set` |
+| `csp` | position | `limit_cur`, `limit_spd` |
+| `velocity` | velocity | `limit_cur`, `acc_rad` |
+| `current` | current | `limit_cur` |
+
+速度と加速度はモーター側のrad/sとrad/s²、`limit_cur`はAで正の値を指定します。電流モードではForwardCommandControllerの`interface_name`を`current`にします。指令はA単位で、ドライバが符号と電流上限を処理します。減速比による換算は行いません。effortの状態値はNmです。
+
+PP・CSPでは起動時に`mechPos`を取得し、位置指令の送信ごとにType 17の要求と応答が追加されます。CAN通信量を見積もる際に含めてください。多回転には関節の可動範囲に合わせて`command_position_min/max`を設定します。コントローラー解除時は実測位置を保持し、速度・電流モードではゼロを指令します。以下の数値は記述例です。
+
+```xml
+<joint name="lift">
+  <param name="model">EL05</param>
+  <param name="can_id">3</param>
+  <param name="can_timeout_ticks">4000</param>
+  <param name="control_mode">csp</param>
+  <param name="limit_cur">2</param>
+  <param name="limit_spd">3</param>
+  <param name="command_position_min">-25</param>
+  <param name="command_position_max">25</param>
+  <command_interface name="position"/>
+  <state_interface name="position"/>
+  <state_interface name="velocity"/>
+  <state_interface name="effort"/>
+</joint>
+```
+
+MIT以外を含む構成では`set_zero_on_activate`をfalseにしてください。Enable前にReset状態と初期目標・読み出し可能な制限値の一致を確認します。Reset中の書き込みに対応したファームウェアが必要です。EL05ではPPの速度と加速度、速度モードの加速度は書き込み専用のため、Enable後に送信し、読み戻し検証は行いません。混在構成ではEnableは1回だけ試みます。MIT以外では`fail_on_feedback_timeout`の値にかかわらず通信途絶、異常、Run状態からの離脱時にエラーを返し、再有効化が必要です。設定の自動保存は行いません。
 
 ## Joint parameters
 
@@ -173,7 +208,7 @@ active中は送信経路も監視します。CAN bridgeの送信topic endpoint�
 | `effort_min/max` | custom時必須 | モーター側effortの指令範囲 `[Nm]` |
 | `effort_wire_min/max` | effort制限と同じ | モーター側CAN effortのencode・decode範囲 `[Nm]` |
 | `kp_max` / `kd_max` | custom時必須 | gainのencode上限 |
-| `kp` / `kd` | 必須 | position・velocity command interfaceで使用するgain |
+| `kp` / `kd` | MITのみ必須 | position・velocity command interfaceで使用するgain |
 | `direction` | `1` | jointの方向。`1`または`-1` |
 | `gear_ratio` | `1.0` | ROS joint回転に対する追加のprotocol側回転比 |
 | `position_offset` | `0.0` | ROS joint位置offset `[rad]` |
@@ -187,12 +222,12 @@ effortにも同じ理想transmission変換を適用します。モーターへ�
 
 数値パラメータは全体が有限の数値である必要があります。末尾の余計な文字や途中の空白は拒否し、前後の空白と先頭の`+`は許可します。整数パラメータの負号（`-0`を含む）は拒否します。CAN IDと`can_timeout_ticks`は従来どおり10進、`0x`付き16進、先頭ゼロ付き8進表記に対応し、それ以外の整数は10進表記です。タイムアウト・試行回数の上限は`2147483647`で、終了時の送信間隔と停止確認タイムアウトのみゼロを許可します。`can_timeout_ticks`の範囲は`1`〜`4294967295`です。
 
-任意指定の`command_*`は、型番固有のCAN encode範囲を変更せず、ロボットの運用範囲を狭めるための制限です。値はROS joint座標で指定します。有限値でない、最小値と最大値が逆、または`direction`・`gear_ratio`・`position_offset`の変換後にCAN範囲外となる設定は、設定読み込み時に拒否されます。
+PP・CSPの多回転位置を除き、任意指定の`command_*`は、型番固有のCAN encode範囲を変更せず、ロボットの運用範囲を狭めるための制限です。値はROS joint座標で指定します。有限値でない、最小値と最大値が逆、または`direction`・`gear_ratio`・`position_offset`の変換後にCAN範囲外となる設定は、設定読み込み時に拒否されます。
 速度・トルクの範囲（運用制限とCAN範囲の両方）は、有効化時や中立のゼロ指令が非ゼロにクランプされないよう、ゼロを含む必要があります。ゼロが範囲の端でも構いません。位置範囲にはこの条件はありません。
 
 位置制御の有効化には、新しく受信した有限の位置フィードバックが`command_position_min/max`内にあることが必要です。切替の準備時と実行時に確認し、拒否された場合は以前のモードを維持します。`fail_on_feedback_timeout`を無効にしていても、位置切替には`feedback_timeout_ms`以内のフィードバックが必要です。最初の位置目標には最新の実測位置を使用し、範囲の境界へ丸めません。動作中も位置・速度・トルクの指令が`command_*`範囲または変換後のモーター範囲を超えた場合、クランプせず、全joint分のCAN指令を送信せずに`write()`からros2_controlへエラーを返します。指令を修正してhardware/controllerを再有効化してください。
 
-各jointは3つのcommand interfaceと、position・velocity・effortのstate interfaceをすべてexportする必要があります。`temperature`と`fault`は省略できます。
+MITの各jointは3つのcommand interfaceと、position・velocity・effortのstate interfaceをすべてexportする必要があります。`temperature`と`fault`は省略できます。
 
 ```xml
 <command_interface name="position"/>
@@ -249,7 +284,7 @@ effortにも同じ理想transmission変換を適用します。モーターへ�
 
 `4000`は本packageの安全上の既定値であり、モーターのfactory defaultではありません。公式manualでは`0`がfactory defaultでwatchdog無効、`20000` ticksが1秒です。本packageはhostからの指令が失われた場合にモーターをResetへ移行させるため、`0`を受け付けません。
 
-## Controllerとcommand mode
+## Controllerとcommand mode（MIT）
 
 | command interface | controller type | 単位 | モーター指令 |
 |---|---|---|---|
@@ -351,7 +386,7 @@ ros2 topic pub --rate 20 \
 | `shutdown_stop_repetitions` | ゼロ指令と停止指令を繰り返し送信 |
 | `shutdown_confirmation_timeout_ms` | Reset modeのfeedbackを待機 |
 
-deactivate、shutdown、error、またはactive中のdestructionでは、すべてのモーターへゼロ指令に続いて停止指令を送ります。ROS transportが指令を配送できなかった場合は、設定済みのmotor側CAN watchdogが最終的な停止手段になります。
+deactivate、shutdown、error、またはactive中のdestructionでは、MITのモーターに中立指令を送り、全モーターに停止指令を送ります。ROS transportが指令を配送できなかった場合は、設定済みのmotor側CAN watchdogが最終的な停止手段になります。
 
 指令の送信には、それぞれ独立して観測できる段階があります。controllerの更新は、まず
 driver内の最新値queueを置き換えます。ROS topicのpublish成功は、bridge subscriberが

@@ -12,6 +12,7 @@ struct CommandModeState
   bool position_active{false};
   bool velocity_active{false};
   bool effort_active{false};
+  bool current_active{false};
 };
 
 // Evaluates the state that would result after applying stop_interfaces followed by
