@@ -76,7 +76,6 @@ Ubuntu platform.
 |---|---|
 | Humble | 22.04 (Jammy) |
 | Jazzy | 24.04 (Noble) |
-| Kilted | 24.04 (Noble) |
 | Lyrical | 26.04 (Resolute) |
 | Rolling | 26.04 (Resolute) |
 
